@@ -1,10 +1,9 @@
 import sys, shutil
 from datetime import datetime
 from pathlib import Path
-from PyQt5 import QtWidgets, QtCore, QtGui, uic
+from PyQt5 import QtWidgets, QtCore, uic
 from PyQt5.QtGui import QDesktopServices
 from PyQt5.QtCore import QUrl
-import matplotlib.pyplot as plt
 from app.database import Database, PHOTO_DIR
 from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg as FigureCanvas
 from matplotlib.figure import Figure
@@ -20,30 +19,30 @@ class MainWindow(QtWidgets.QMainWindow):
         uic.loadUi('ui/main_window.ui', self)
         self.db = Database()
 
-        # --- Настройка таблиц ---
+        # Настройка таблиц
         self.tblAccounts.setColumnCount(2)
         self.tblAccounts.setHorizontalHeaderLabels(["Название", "Баланс"])
-        self.tblAccounts.horizontalHeader().setStretchLastSection(True)
+        self.tblAccounts.horizontalHeader().setStretchLastSection(True)  # растягивание последнего столбца
         self.tblAccounts.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
         self.tblAccounts.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
-        self.btnShowChart.clicked.connect(self.show_chart)
+        self.btnShowChart.clicked.connect(self.show_chart)  # кнопка «Показать график» вызывает метод show_chart
 
+        # Настройка таблицы транзакций
         self.tblTransactions.setColumnCount(6)
         self.tblTransactions.setHorizontalHeaderLabels(["Дата", "Счёт", "Категория", "Сумма", "Комментарий", "Фото"])
         self.tblTransactions.horizontalHeader().setStretchLastSection(True)
         self.tblTransactions.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
         self.tblTransactions.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
 
-        # --- Кнопки ---
-        self.refresh_tables()
+        # Кнопки
+        self.refresh_tables()  # заполнение таблицы данными из базы
         self.btnAddAccount.clicked.connect(self.add_account)
         self.btnAddTx.clicked.connect(self.on_add_transaction)
         self.btnShowImage.clicked.connect(self.show_image)
         self.btnDelAccount.clicked.connect(self.delete_account)
         self.btnDelTx.clicked.connect(self.delete_transaction)
 
-    # ------------------- ОБНОВЛЕНИЕ -------------------
-
+    # Обновление таблицы счетов
     def refresh_tables(self):
         accs = self.db.list_accounts()
         self.tblAccounts.setRowCount(0)
@@ -52,6 +51,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.tblAccounts.setItem(i, 0, QtWidgets.QTableWidgetItem(a['name']))
             self.tblAccounts.setItem(i, 1, QtWidgets.QTableWidgetItem(str(a['balance'])))
 
+        # Обновление таблицы транзакций
         txs = self.db.list_transactions()
         self.tblTransactions.setRowCount(0)
         for i, t in enumerate(txs):
@@ -63,29 +63,22 @@ class MainWindow(QtWidgets.QMainWindow):
             self.tblTransactions.setItem(i, 4, QtWidgets.QTableWidgetItem(t['comment']))
             self.tblTransactions.setItem(i, 5, QtWidgets.QTableWidgetItem("📷" if t['photo_path'] else "-"))
 
-    # ------------------- ДОБАВЛЕНИЕ СЧЁТА -------------------
-
+    # Добавление счета
     def add_account(self):
         name, ok = QtWidgets.QInputDialog.getText(self, 'Добавить счёт', 'Название счёта:')
         if not ok or not name.strip():
             return
 
+        # Окно ввода баланса
         balance, ok = QtWidgets.QInputDialog.getDouble(
             self, 'Начальный баланс', 'Введите начальный баланс:', 0.0,
             -999999999, 999999999, 2
         )
         if not ok:
             return
-
+        # Добавление счёта в базу данных и обновление таблицы
         self.db.add_account(name.strip(), balance)
         self.refresh_tables()
-
-    # ------------------- УДАЛЕНИЕ СЧЁТА -------------------
-    from PyQt5 import QtWidgets
-    import matplotlib.pyplot as plt
-
-    from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg as FigureCanvas
-    from matplotlib.figure import Figure
 
     def show_chart(self):
         accounts = self.db.list_accounts()
@@ -99,9 +92,17 @@ class MainWindow(QtWidgets.QMainWindow):
             return
 
         selected_id = int(item.split(" - ")[0])
-        txs = [t for t in self.db.list_transactions() if t["id"] and t["account"] and self.db.conn.execute(
-            "SELECT id FROM accounts WHERE name=?", (t["account"],)
-        ).fetchone()["id"] == selected_id]
+        account = next((a for a in accounts if a["id"] == selected_id), None)
+        if not account:
+            QtWidgets.QMessageBox.warning(self, "Ошибка", "Счёт не найден.")
+            return
+
+        txs = [
+            t for t in self.db.list_transactions()
+            if self.db.conn.execute(
+                "SELECT id FROM accounts WHERE name=?", (t["account"],)
+            ).fetchone()["id"] == selected_id
+        ]
 
         if not txs:
             QtWidgets.QMessageBox.information(self, "Нет данных", "Для выбранного счёта нет транзакций.")
@@ -113,19 +114,24 @@ class MainWindow(QtWidgets.QMainWindow):
             amt = float(t["amount"])
             daily[d] = daily.get(d, 0) + amt
 
+        # Сортировка дат и вычисление накопительного баланса
         try:
             dates = [datetime.strptime(d, "%Y-%m-%d") for d in sorted(daily.keys())]
         except Exception:
             dates = sorted(daily.keys())
 
         balance = []
-        cur = 0
+        current_balance = account["balance"]  # Текущий баланс в базе
+
+        total_transactions = sum(daily.values())
+        start_balance = current_balance - total_transactions
+
+        running_balance = start_balance
         for d in sorted(daily.keys()):
-            cur += daily[d]
-            balance.append(cur)
+            running_balance += daily[d]
+            balance.append(running_balance)
 
-        account = next((a for a in accounts if a["id"] == selected_id), None)
-
+        # Строим график
         dialog = QtWidgets.QDialog(self)
         dialog.setWindowTitle(f"График счёта: {account['name']}")
         dialog.resize(900, 600)
@@ -141,11 +147,14 @@ class MainWindow(QtWidgets.QMainWindow):
         ax.grid(True)
         ax.set_title(f"Изменение баланса: {account['name']}")
         ax.set_xlabel("Дата")
-        ax.set_ylabel("Баланс")
+        ax.set_ylabel("Баланс, ₽")
+
+        ax.text(dates[-1], balance[-1], f"{balance[-1]:,.2f} ₽", fontsize=10, color='blue', ha='left', va='bottom')
 
         canvas.draw()
         dialog.exec_()
 
+    # Удаление счета
     def delete_account(self):
         row = self.tblAccounts.currentRow()
         if row < 0:
@@ -162,16 +171,34 @@ class MainWindow(QtWidgets.QMainWindow):
         if reply != QtWidgets.QMessageBox.Yes:
             return
 
-        self.db.conn.execute("DELETE FROM transactions WHERE account_id = (SELECT id FROM accounts WHERE name=?)",
-                             (name,))
-        self.db.conn.execute("DELETE FROM accounts WHERE name=?", (name,))
+        cur = self.db.conn.cursor()
+        cur.execute("SELECT id FROM accounts WHERE name=?", (name,))
+        acc = cur.fetchone()
+        if not acc:
+            QtWidgets.QMessageBox.warning(self, "Ошибка", "Счёт не найден.")
+            return
+
+        account_id = acc["id"]
+
+        txs = self.db.conn.execute(
+            "SELECT date, category, amount FROM transactions WHERE account_id=?",
+            (account_id,)
+        ).fetchall()
+
+        # Удаление каждой транзакции через метод delete_transaction()
+        for t in txs:
+            try:
+                self.db.delete_transaction(t["date"], name, t["category"], t["amount"])
+            except Exception as e:
+                print(f"[WARNING] Ошибка при удалении транзакции: {e}")
+
+        self.db.conn.execute("DELETE FROM accounts WHERE id=?", (account_id,))
         self.db.conn.commit()
 
         self.refresh_tables()
-        QtWidgets.QMessageBox.information(self, "Готово", f"Счёт '{name}' удалён.")
+        QtWidgets.QMessageBox.information(self, "Готово", f"Счёт '{name}' и все связанные транзакции удалены.")
 
-    # ------------------- ДОБАВЛЕНИЕ ТРАНЗАКЦИИ -------------------
-
+    # Добавление транзакции
     def on_add_transaction(self):
         dlg = QtWidgets.QDialog(self)
         uic.loadUi(str(Path(__file__).parent / "ui" / "add_transaction.ui"), dlg)
@@ -218,7 +245,7 @@ class MainWindow(QtWidgets.QMainWindow):
         btnAddPhoto.clicked.connect(select_photo)
         btnOpenPhoto.clicked.connect(open_photo)
 
-        # Обработка OK
+        # Сохранение транзакции
         def handle_accept():
             date = dateEdit.date().toString("yyyy-MM-dd")
             account_id = cmbAccount.currentData()
@@ -234,9 +261,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 return
 
             rbtnExpense = dlg.findChild(QtWidgets.QRadioButton, "rbtnExpense")
-            rbtnIncome = dlg.findChild(QtWidgets.QRadioButton, "rbtnIncome")
 
-            # 💥 Вот ключевой момент
             if rbtnExpense.isChecked():
                 amount = -abs(amount)  # расход -> отрицательное число
             else:
@@ -252,8 +277,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if dlg.exec_() == QtWidgets.QDialog.Accepted:
             self.refresh_tables()
 
-    # ------------------- УДАЛЕНИЕ ТРАНЗАКЦИИ -------------------
-
+    # Удаление транзакции
     def delete_transaction(self):
         row = self.tblTransactions.currentRow()
         if row < 0:
@@ -273,31 +297,17 @@ class MainWindow(QtWidgets.QMainWindow):
         if reply != QtWidgets.QMessageBox.Yes:
             return
 
-        # Получаем account_id
-        cur = self.db.conn.cursor()
-        cur.execute("SELECT id FROM accounts WHERE name=?", (account,))
-        acc = cur.fetchone()
-        if not acc:
-            QtWidgets.QMessageBox.warning(self, "Ошибка", "Счёт не найден")
-            return
+        try:
+            self.db.delete_transaction(date, account, category, amount)
+            self.refresh_tables()
+            QtWidgets.QMessageBox.information(self, "Готово", "Транзакция и фото удалены (если было).")
 
-        account_id = acc["id"]
+        except ValueError as e:
+            QtWidgets.QMessageBox.warning(self, "Ошибка", str(e))
+        except Exception as e:
+            QtWidgets.QMessageBox.critical(self, "Ошибка", f"Не удалось удалить транзакцию:\n{e}")
 
-        # Удаляем транзакцию
-        cur.execute("""
-            DELETE FROM transactions 
-            WHERE date=? AND account_id=? AND category=? AND amount=?
-        """, (date, account_id, category, amount))
-        self.db.conn.commit()
-
-        # Возврат суммы на счёт
-        self.db.update_account_balance(account_id, -amount)
-
-        self.refresh_tables()
-        QtWidgets.QMessageBox.information(self, "Готово", "Транзакция удалена.")
-
-    # ------------------- ПРОСМОТР ИЗОБРАЖЕНИЯ -------------------
-
+    # Просмотр изображения
     def show_image(self):
         row = self.tblTransactions.currentRow()
         if row < 0:
@@ -309,21 +319,31 @@ class MainWindow(QtWidgets.QMainWindow):
         category = self.tblTransactions.item(row, 2).text()
         amount = float(self.tblTransactions.item(row, 3).text())
 
-        cur = self.db.conn.cursor()
-        cur.execute("""
-            SELECT t.photo_path FROM transactions t
-            JOIN accounts a ON a.id = t.account_id
-            WHERE t.date=? AND a.name=? AND t.category=? AND t.amount=?
-        """, (date, account, category, amount))
-        row = cur.fetchone()
+        # Получение пути к фото через database.py
+        photo_path = self.db.get_transaction_photo(date, account, category, amount)
 
-        if row and row["photo_path"] and Path(row["photo_path"]).exists():
-            QDesktopServices.openUrl(QUrl.fromLocalFile(row["photo_path"]))
+        if photo_path:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(photo_path)))
         else:
             QtWidgets.QMessageBox.information(self, "Фото", "Фото не найдено для этой транзакции.")
 
+    # Обработка нажатий клавиш клавиатуры
+    def keyPressEvent(self, event):
+        # Клавиша Delete
+        if event.key() == QtCore.Qt.Key_Delete:
+            # Если активна таблица транзакций и есть выделенная строка
+            if self.tblTransactions.hasFocus():
+                self.delete_transaction()
+            # Если активна таблица счетов
+            elif self.tblAccounts.hasFocus():
+                self.delete_account()
+            else:
+                QtWidgets.QMessageBox.information(
+                    self, "Удаление", "Выберите таблицу (счета или транзакции) для удаления элемента."
+                )
 
-# ------------------- ЗАПУСК -------------------
+
+# Запуск
 
 if __name__ == '__main__':
     app = QtWidgets.QApplication(sys.argv)
